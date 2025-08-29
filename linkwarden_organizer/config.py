@@ -23,6 +23,9 @@ class Config:
     dry_run: bool
     batch_size: int
 
+    # SSL Configuration
+    verify_ssl: bool
+
     @classmethod
     def from_environment(cls) -> 'Config':
         """Create configuration from environment variables."""
@@ -34,6 +37,7 @@ class Config:
         linkwarden_token = os.environ.get("LINKWARDEN_TOKEN", "")
         dry_run = os.environ.get("DRY_RUN", "true").lower() in ("1", "true", "yes", "y")
         batch_size = int(os.environ.get("BATCH_SIZE", "120"))
+        verify_ssl = os.environ.get("VERIFY_SSL", "true").lower() in ("1", "true", "yes", "y")
 
         # Validate required configuration
         if not openai_api_key:
@@ -49,5 +53,6 @@ class Config:
             linkwarden_url=linkwarden_url,
             linkwarden_token=linkwarden_token,
             dry_run=dry_run,
-            batch_size=batch_size
+            batch_size=batch_size,
+            verify_ssl=verify_ssl
         )

@@ -24,6 +24,9 @@ class LWCollection:
     """Represents a Linkwarden collection/folder."""
     id: int
     name: str
+    description: Optional[str]
+    color: str
+    is_public: bool
     parent_id: Optional[int]
 
     @property

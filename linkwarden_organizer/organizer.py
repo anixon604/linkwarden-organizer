@@ -130,7 +130,7 @@ class LinkwardenOrganizer:
 
         Returns:
             - collections_plan: list of {"name": str, "description": str?}
-            - assignments_by_id: { link_id: {"collection": str, "new_title": str or None} }
+            - assignments_by_id: { link_id: {"collection": str, "new_title": str or null} }
         """
         collections_agg: Dict[str, Dict[str, Any]] = {}
         assignments: Dict[int, Dict[str, Any]] = {}
@@ -184,7 +184,16 @@ class LinkwardenOrganizer:
                 continue
 
             try:
-                created = self.linkwarden_client.create_collection(name)
+                # Create a new collection object
+                new_collection = LWCollection(
+                    id=0,  # Will be set by the API
+                    name=name,
+                    description=want.get("description", ""),
+                    color="#000000",
+                    is_public=False,
+                    parent_id=None
+                )
+                created = self.linkwarden_client.create_collection(new_collection)
                 logger.info(f"Created collection '{created.name}' (id={created.id})")
                 name_to_id[created.name] = created.id
             except Exception as e:
@@ -250,8 +259,11 @@ class LinkwardenOrganizer:
                         logger.info(f"[DRY-RUN] Would delete empty collection '{collection.name}' (id={collection.id})")
                     else:
                         try:
-                            self.linkwarden_client.delete_collection(collection.id)
-                            logger.info(f"Deleted empty collection '{collection.name}' (id={collection.id})")
+                            success = self.linkwarden_client.delete_collection(collection.id)
+                            if success:
+                                logger.info(f"Deleted empty collection '{collection.name}' (id={collection.id})")
+                            else:
+                                logger.warning(f"Failed to delete collection {collection.id} ('{collection.name}')")
                         except Exception as e:
                             logger.warning(f"Could not delete collection {collection.id} ('{collection.name}'): {e}")
             except Exception as e:
@@ -261,16 +273,6 @@ class LinkwardenOrganizer:
 # Main Function
 # -----------------------------
 
-def main() -> None:
-    """Main entry point for the organizer."""
-    try:
-        config = Config.from_environment()
-        organizer = LinkwardenOrganizer(config)
-        organizer.organize_links()
-    except Exception as e:
-        logger.error(f"Organization failed: {e}")
-        raise
-
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
-    main()
+# This main function is duplicated and should not be used.
+# The correct entry point is in linkwarden_organizer/main.py
+# which properly handles dry-run logic and command line arguments.

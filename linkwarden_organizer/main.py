@@ -5,6 +5,7 @@ Main entry point for Linkwarden Organizer.
 This module can be run directly to organize Linkwarden links.
 """
 
+import argparse
 import logging
 import sys
 from pathlib import Path
@@ -17,14 +18,42 @@ from linkwarden_organizer.organizer import LinkwardenOrganizer
 
 def main() -> None:
     """Main entry point for the organizer."""
+    parser = argparse.ArgumentParser(description="Organize Linkwarden links using OpenAI")
+    parser.add_argument("--verbose", "-v", action="store_true", help="Enable verbose logging")
+    parser.add_argument("--dry-run", action="store_true", help="Run without making changes")
+    parser.add_argument("--no-dry-run", action="store_true", help="Actually apply changes (be careful!)")
+    parser.add_argument("--batch-size", type=int, help="Number of links to process per batch")
+
+    args = parser.parse_args()
+
+    # Set logging level based on verbose flag
+    if args.verbose:
+        logging.basicConfig(level=logging.DEBUG, format="%(levelname)s: %(message)s")
+    else:
+        logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+
     try:
         config = Config.from_environment()
+
+        # Override config with command line arguments
+        if args.no_dry_run:
+            config.dry_run = False
+            logging.warning("DRY_RUN DISABLED - Changes will be applied to your Linkwarden instance!")
+        elif args.dry_run:
+            config.dry_run = True
+            logging.info("DRY_RUN enabled - No changes will be applied")
+
+        if args.batch_size is not None:
+            config.batch_size = args.batch_size
+
         organizer = LinkwardenOrganizer(config)
         organizer.organize_links()
     except Exception as e:
         logging.error(f"Organization failed: {e}")
+        if args.verbose:
+            import traceback
+            traceback.print_exc()
         sys.exit(1)
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     main()

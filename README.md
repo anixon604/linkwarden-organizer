@@ -64,6 +64,9 @@ LINKWARDEN_TOKEN=lw_your-access-token-here
 # Execution Options
 DRY_RUN=true                    # Set to false to apply changes
 BATCH_SIZE=120                  # Links per LLM batch
+
+# SSL Configuration
+VERIFY_SSL=false                # Set to false for self-signed certificates
 ```
 
 ### Getting Your Linkwarden Access Token
@@ -95,9 +98,9 @@ python -m linkwarden_organizer.main --help
 ```
 
 Available options:
-- `--dry-run`: Run without making changes (default: true)
+- `--dry-run`: Run without making changes (default: true from environment)
+- `--no-dry-run`: Actually apply changes (be careful!)
 - `--batch-size`: Number of links to process per batch (default: 120)
-- `--config`: Path to custom config file
 - `--verbose`: Enable verbose logging
 
 ## How It Works
@@ -174,6 +177,7 @@ poetry run isort --check-only .
 2. **OpenAI API Errors**: Check your API key and ensure you have sufficient credits
 3. **Rate Limiting**: The script includes retry logic, but you may need to adjust batch sizes
 4. **Token Limits**: Reduce `BATCH_SIZE` if you encounter OpenAI token limit errors
+5. **SSL Certificate Errors**: If you get SSL certificate verification errors, set `VERIFY_SSL=false` in your `.env` file
 
 ### Debug Mode
 
