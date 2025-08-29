@@ -34,7 +34,7 @@ setup(
         "Topic :: Internet :: WWW/HTTP",
         "Topic :: Software Development :: Libraries :: Python Modules",
     ],
-    python_requires=">=3.8",
+    python_requires=">=3.8.1",
     install_requires=requirements,
     entry_points={
         "console_scripts": [
