@@ -407,18 +407,10 @@ class TestLinkwardenOrganizer:
 
         organizer._apply_moves_and_renames(assignments, name_to_id, links_by_id)
 
-        # Should have called bulk update
-        organizer.linkwarden_client.bulk_update_links.assert_called_once()
-
-        # Verify the updates
-        call_args = organizer.linkwarden_client.bulk_update_links.call_args[0][0]
-        assert len(call_args) == 3
-
-        # Check first update
-        update1 = next(u for u in call_args if u["id"] == 1)
-        assert update1["collectionId"] == 1
-        assert update1["name"] == "Better Title 1"
-        assert update1["title"] == "Better Title 1"
+        organizer.linkwarden_client.bulk_update_links.assert_called_once_with([2], collection_id=2)
+        assert organizer.linkwarden_client.update_link.call_count == 2
+        organizer.linkwarden_client.update_link.assert_any_call(1, title="Better Title 1", collection_id=1)
+        organizer.linkwarden_client.update_link.assert_any_call(3, title="Better Title 3", collection_id=1)
 
     def test_apply_moves_and_renames_unknown_collection(self, sample_config, sample_links):
         """Test applying moves with unknown collection."""
@@ -434,8 +426,9 @@ class TestLinkwardenOrganizer:
         # Should not raise exception, should skip unknown collection
         organizer._apply_moves_and_renames(assignments, name_to_id, links_by_id)
 
-        # Should not have called bulk update
+        # Should not have called updates
         organizer.linkwarden_client.bulk_update_links.assert_not_called()
+        organizer.linkwarden_client.update_link.assert_not_called()
 
     def test_apply_moves_and_renames_dry_run(self, sample_config, sample_links):
         """Test applying moves and renames in dry run mode."""
@@ -453,8 +446,8 @@ class TestLinkwardenOrganizer:
 
         organizer._apply_moves_and_renames(assignments, name_to_id, links_by_id)
 
-        # Should not call bulk update in dry run mode
         organizer.linkwarden_client.bulk_update_links.assert_not_called()
+        organizer.linkwarden_client.update_link.assert_not_called()
 
     def test_apply_moves_and_renames_empty_assignments(self, sample_config, sample_links):
         """Test applying moves with empty assignments."""
@@ -466,8 +459,8 @@ class TestLinkwardenOrganizer:
 
         organizer._apply_moves_and_renames(assignments, name_to_id, links_by_id)
 
-        # Should not call bulk update
         organizer.linkwarden_client.bulk_update_links.assert_not_called()
+        organizer.linkwarden_client.update_link.assert_not_called()
 
     def test_delete_empty_collections_success(self, sample_config, sample_collections):
         """Test successful deletion of empty collections."""

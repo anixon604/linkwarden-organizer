@@ -58,7 +58,6 @@ client.update_link(link_id, {
     "collectionId": new_collection_id
 })
 
-# Delete a collection
 client.delete_collection(collection_id)
 ```
 
@@ -69,7 +68,7 @@ client.delete_collection(collection_id)
 - `update_collection(id, data)`: Update an existing collection
 - `delete_collection(id)`: Delete a collection
 - `update_link(id, data)`: Update a link
-- `bulk_update_links(updates)`: Update multiple links at once
+- `bulk_update_links(link_ids, collection_id)`: Move multiple links to a collection
 
 ### OpenAIClient
 

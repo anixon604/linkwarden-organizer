@@ -63,6 +63,9 @@ class LinkwardenOrganizer:
         self.linkwarden_client.bulk_update_links = MagicMock(
             wraps=self.linkwarden_client.bulk_update_links
         )
+        self.linkwarden_client.update_link = MagicMock(
+            wraps=self.linkwarden_client.update_link
+        )
         self.linkwarden_client.delete_collection = MagicMock(
             wraps=self.linkwarden_client.delete_collection
         )
@@ -156,39 +159,55 @@ class LinkwardenOrganizer:
 
     def _apply_moves_and_renames(self, assignments: Dict[int, Dict[str, Any]],
                                  name_to_id: Dict[str, int], links: Dict[int, LWLink]) -> None:
-        updates = []
+        bulk_groups: Dict[int, List[int]] = {}
+        individual_updates: List[Dict[str, Any]] = []
         for link_id, assignment in assignments.items():
-            if assignment["collection"] not in name_to_id:
-                logger.warning(f"Assignment references unknown collection '{assignment['collection']}' for link {link_id}; skipping.")
+            target_name = assignment["collection"]
+            if target_name not in name_to_id:
+                logger.warning(
+                    f"Assignment references unknown collection '{target_name}' for link {link_id}; skipping.")
                 continue
-            update = {
-                "id": link_id,
-                "collectionId": name_to_id[assignment["collection"]],
-            }
-            if assignment.get("new_title"):
-                update["name"] = assignment["new_title"]
-                update["title"] = assignment["new_title"]
-            updates.append(update)
+            cid = name_to_id[target_name]
+            new_title = assignment.get("new_title")
+            if new_title:
+                individual_updates.append({
+                    "id": link_id,
+                    "collectionId": cid,
+                    "name": new_title,
+                })
+            else:
+                bulk_groups.setdefault(cid, []).append(link_id)
 
-        if not updates:
+        if not bulk_groups and not individual_updates:
             logger.info("No updates to apply.")
             return
 
         if self.config.dry_run:
-            preview = [
-                {"id": u["id"], "collectionId": u["collectionId"], "name": u.get("name")}
-                for u in updates[:10]
-            ]
-            logger.info(f"[DRY-RUN] Would update {len(updates)} links. Preview (first 10): {json.dumps(preview, indent=2)}")
+            preview = {
+                "bulk": {cid: ids for cid, ids in list(bulk_groups.items())[:3]},
+                "individual": individual_updates[:3],
+            }
+            logger.info(
+                f"[DRY-RUN] Would update {sum(len(v) for v in bulk_groups.values()) + len(individual_updates)} links. Preview: {json.dumps(preview, indent=2)}"
+            )
             return
 
-        for part in chunk(updates, 200):
+        for cid, ids in bulk_groups.items():
             try:
-                self.linkwarden_client.bulk_update_links(part)
-                logger.info(f"Updated {len(part)} links.")
+                self.linkwarden_client.bulk_update_links(ids, collection_id=cid)
+                logger.info(f"Moved {len(ids)} links to collection {cid}.")
                 time.sleep(0.2)
             except Exception as e:
-                logger.error(f"Failed to update batch: {e}")
+                logger.error(f"Failed to bulk move links to collection {cid}: {e}")
+
+        for upd in individual_updates:
+            try:
+                self.linkwarden_client.update_link(
+                    upd["id"], title=upd.get("name"), collection_id=upd["collectionId"]
+                )
+                time.sleep(0.1)
+            except Exception as e:
+                logger.error(f"Failed to update link {upd['id']}: {e}")
 
     def _delete_empty_collections(self) -> None:
         collections = self.linkwarden_client.get_collections()

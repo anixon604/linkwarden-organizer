@@ -81,6 +81,8 @@ class LinkwardenClient:
         response.raise_for_status()
 
         created_data = response.json() or {}
+        if isinstance(created_data, dict) and "response" in created_data:
+            created_data = created_data["response"] or {}
         return LWCollection(
             id=created_data.get("id"),
             name=created_data.get("name", name),
@@ -331,14 +333,27 @@ class LinkwardenClient:
         if response.status_code not in (200, 204):
             response.raise_for_status()
 
-    def bulk_update_links(self, updates: List[Dict[str, Any]]) -> None:
-        """Bulk update multiple links."""
-        if not updates:
+    def bulk_update_links(self, link_ids: List[int], *, collection_id: Optional[int] = None,
+                          tags: Optional[List[Dict[str, Any]]] = None,
+                          remove_previous_tags: bool = False) -> None:
+        """Bulk update links with shared data (collection/tags)."""
+        if not link_ids:
             return
+
+        payload: Dict[str, Any] = {"links": [{"id": lid} for lid in link_ids]}
+        new_data: Dict[str, Any] = {}
+        if collection_id is not None:
+            new_data["collectionId"] = collection_id
+        if tags:
+            new_data["tags"] = tags
+        if new_data:
+            payload["newData"] = new_data
+        if remove_previous_tags:
+            payload["removePreviousTags"] = True
 
         response = self.session.put(
             f"{self.config.linkwarden_url}/api/v1/links",
-            data=json.dumps(updates)
+            json=payload
         )
         if response.status_code not in (200, 204):
             response.raise_for_status()
