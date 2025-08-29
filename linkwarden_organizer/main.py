@@ -23,6 +23,7 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="Run without making changes")
     parser.add_argument("--no-dry-run", action="store_true", help="Actually apply changes (be careful!)")
     parser.add_argument("--batch-size", type=int, help="Number of links to process per batch")
+    parser.add_argument("--force", action="store_true", help="Force execution without additional safety prompts")
 
     args = parser.parse_args()
 
@@ -39,6 +40,26 @@ def main() -> None:
         if args.no_dry_run:
             config.dry_run = False
             logging.warning("DRY_RUN DISABLED - Changes will be applied to your Linkwarden instance!")
+
+            # SAFETY CHECK: Require explicit confirmation unless --force is used
+            if not args.force:
+                print("\n" + "="*80)
+                print("⚠️  WARNING: DRY_RUN is DISABLED! ⚠️")
+                print("="*80)
+                print("This will make actual changes to your Linkwarden instance.")
+                print("Make sure you have:")
+                print("1. Backed up your data")
+                print("2. Tested with --dry-run first")
+                print("3. Verified your configuration")
+                print("\nType 'YES' to continue or anything else to abort:")
+
+                confirmation = input("> ").strip().upper()
+                if confirmation != "YES":
+                    print("Aborted. No changes were made.")
+                    sys.exit(0)
+
+                print("Proceeding with changes...")
+                print("="*80 + "\n")
         elif args.dry_run:
             config.dry_run = True
             logging.info("DRY_RUN enabled - No changes will be applied")

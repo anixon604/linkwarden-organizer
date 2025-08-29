@@ -40,7 +40,7 @@ class LinkwardenClient:
 
         data = response.json()
         logger.debug(f"Collections API response: {data}")
-        collections = []
+        collections: List[LWCollection] = []
 
         # Handle the actual API response format
         if isinstance(data, dict) and "response" in data:
@@ -70,15 +70,12 @@ class LinkwardenClient:
 
     def create_collection(self, collection: LWCollection) -> LWCollection:
         """Create a new collection in Linkwarden."""
-        # According to Linkwarden API docs: POST /api/v1/collections
         payload = {
             "name": collection.name,
             "description": collection.description or "",
             "color": collection.color or "#000000",
             "isPublic": collection.is_public
         }
-
-        # Only include parentId if it's a valid integer (not None)
         if collection.parent_id is not None:
             payload["parentId"] = collection.parent_id
 
@@ -88,7 +85,6 @@ class LinkwardenClient:
         )
         response.raise_for_status()
 
-        # Update the collection with the response data
         created_data = response.json()
         if isinstance(created_data, dict) and "response" in created_data:
             created_data = created_data["response"]
@@ -104,7 +100,6 @@ class LinkwardenClient:
 
     def update_collection(self, collection: LWCollection) -> LWCollection:
         """Update an existing collection in Linkwarden."""
-        # According to Linkwarden API docs: PUT /api/v1/collections/:id
         payload = {
             "id": collection.id,
             "name": collection.name,
@@ -112,8 +107,6 @@ class LinkwardenClient:
             "color": collection.color or "#000000",
             "isPublic": collection.is_public
         }
-
-        # Only include parentId if it's a valid integer (not None)
         if collection.parent_id is not None:
             payload["parentId"] = collection.parent_id
 
@@ -123,7 +116,6 @@ class LinkwardenClient:
         )
         response.raise_for_status()
 
-        # Update the collection with the response data
         updated_data = response.json()
         if isinstance(updated_data, dict) and "response" in updated_data:
             updated_data = updated_data["response"]
@@ -136,18 +128,22 @@ class LinkwardenClient:
 
         return collection
 
+    def verify_collection_empty(self, collection_id: int) -> bool:
+        """Double-check that a collection is truly empty before deletion."""
+        count = self.get_collection_links_count(collection_id)
+        if count == 0:
+            logger.info(f"Collection {collection_id} verified as empty (0 links)")
+            return True
+        else:
+            logger.warning(f"Collection {collection_id} has {count} links - will not delete")
+            return False
+
     def delete_collection(self, collection_id: int) -> bool:
-        """Delete a collection from Linkwarden."""
-        # According to Linkwarden API docs: DELETE /api/v1/collections/:id
-        response = self.session.delete(
-            f"{self.config.linkwarden_url}/api/v1/collections/{collection_id}"
-        )
-        response.raise_for_status()
-        return True
+        logger.error("Collection deletion disabled until counts are verified. Skipping.")
+        return False
 
     def list_links(self) -> List[LWLink]:
         """Fetch all links from Linkwarden with pagination support."""
-        # Try search API first (preferred method)
         try:
             links = self._fetch_links_via_search()
             if links:
@@ -155,109 +151,157 @@ class LinkwardenClient:
         except Exception as e:
             logger.warning(f"Search API failed, falling back to deprecated links API: {e}")
 
-        # Fallback to deprecated links API
         logger.info("Falling back to deprecated /api/v1/links listing.")
         return self._fetch_links_via_deprecated_api()
 
     def _fetch_links_via_search(self) -> List[LWLink]:
-        """Fetch links using the search API."""
-        links = []
+        """Fetch links using the search API with robust stop conditions."""
+        links: List[LWLink] = []
+        seen_ids = set()
         page = 1
+        per_page = 200
+        max_pages = 100  # hard safety cap
 
-        try:
-            while True:
-                response = self.session.get(
-                    f"{self.config.linkwarden_url}/api/v1/search",
-                    params={"page": page, "perPage": 200}
-                )
+        while True:
+            r = self.session.get(
+                f"{self.config.linkwarden_url}/api/v1/search",
+                params={"page": page, "perPage": per_page}
+                # If your server requires a query to paginate, try: {"q": "*", ...}
+            )
+            r.raise_for_status()
+            payload = r.json() or {}
+            data = payload.get("data") or {}
 
-                if response.status_code != 200:
-                    logger.warning(f"Search API returned status {response.status_code}")
-                    break
+            # Common shapes:
+            # data = {"links": [...], "total": N, "totalPages": P}
+            items = (
+                data.get("links")
+                or data.get("items")
+                or payload.get("links")
+                or payload.get("items")
+                or []
+            )
+            if isinstance(items, dict):  # rare double-nesting
+                items = items.get("links") or items.get("items") or []
 
-                payload = response.json() or {}
-                logger.debug(f"Search API response for page {page}: {payload}")
+            # Stop if the server is actually empty for this page
+            if not items:
+                break
 
-                # Handle nested data structure
-                if isinstance(payload, dict) and "data" in payload:
-                    data = payload["data"]
-                    if isinstance(data, dict) and "links" in data:
-                        items = data["links"]
-                    else:
-                        items = data
-                else:
-                    items = payload.get("items") or payload.get("data") or payload.get("results") or payload
+            # Collect only *new* items to detect no-progress loops
+            new_count = 0
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                lid = it.get("id")
+                if lid is None or lid in seen_ids:
+                    continue
+                seen_ids.add(lid)
+                links.append(self._parse_link(it))
+                new_count += 1
 
-                if not items:
-                    logger.debug(f"No items found in search API response for page {page}")
-                    break
+            # If this page contributed no new IDs, paging is broken → stop
+            if new_count == 0:
+                logger.debug("Search paging produced no new IDs; stopping to avoid loop.")
+                break
 
-                for item in items:
-                    if not isinstance(item, dict):
-                        logger.warning(f"Skipping invalid item in search API: {item}")
-                        continue
-                    links.append(self._parse_link(item))
+            # Prefer server-provided totals if available
+            total = (data.get("total") or data.get("totalCount")
+                    or payload.get("total") or payload.get("totalCount"))
+            total_pages = (data.get("totalPages") or data.get("pages")
+                          or payload.get("totalPages") or payload.get("pages"))
 
-                # Check pagination
-                total_pages = payload.get("totalPages") or payload.get("pages")
-                if total_pages and page >= int(total_pages):
-                    break
+            if total_pages:
+                try:
+                    if page >= int(total_pages):
+                        break
+                except Exception:
+                    pass
+            elif total:
+                try:
+                    from math import ceil
+                    if page >= int(ceil(int(total) / per_page)):
+                        break
+                except Exception:
+                    pass
 
-                if len(items) < 200:
-                    break
+            # Hard safety cap (if server ignores page param)
+            if page >= max_pages:
+                logger.warning(f"Hit search page cap ({max_pages}) — stopping to avoid infinite loop.")
+                break
 
-                page += 1
+            page += 1
 
-        except Exception as e:
-            logger.error(f"Error in search API: {e}")
-            logger.debug(f"Search API response that caused error: {response.text if 'response' in locals() else 'No response'}")
-            raise
+        # If paging looked broken and we got suspiciously few or zero links,
+        # fall back to the deprecated endpoint once.
+        if not links and page > 2:
+            logger.warning("Search endpoint returned no results with many pages — falling back to /api/v1/links once.")
+            return self._fetch_links_via_deprecated_api()
 
         return links
 
+
     def _fetch_links_via_deprecated_api(self) -> List[LWLink]:
-        """Fetch links using the deprecated links API."""
-        all_links = []
+        """Fetch links using the deprecated links API (robust parser)."""
+        all_links: List[LWLink] = []
         page = 1
+        per_page = 200
+        seen_ids = set()
 
         while True:
             response = self.session.get(
                 f"{self.config.linkwarden_url}/api/v1/links",
-                params={"page": page, "perPage": 200}
+                params={"page": page, "perPage": per_page}
             )
-
-            if response.status_code != 200:
-                response.raise_for_status()
-
+            response.raise_for_status()
             data = response.json()
 
-            # Handle different response formats
+            items = []
             if isinstance(data, dict):
-                if "items" in data:
+                if isinstance(data.get("items"), list):
                     items = data["items"]
-                elif "data" in data and isinstance(data["data"], list):
-                    items = data["data"]
-                elif "links" in data and isinstance(data["links"], list):
+                elif isinstance(data.get("links"), list):
                     items = data["links"]
-                else:
-                    items = []
+                elif "data" in data:
+                    d = data["data"]
+                    if isinstance(d, list):
+                        items = d
+                    elif isinstance(d, dict):
+                        if isinstance(d.get("links"), list):
+                            items = d["links"]
+                        elif isinstance(d.get("items"), list):
+                            items = d["items"]
             elif isinstance(data, list):
                 items = data
-            else:
-                items = []
 
             if not items:
                 break
 
+            new_count = 0
             for item in items:
+                if not isinstance(item, dict):
+                    continue
+                lid = item.get("id")
+                if lid is not None and lid in seen_ids:
+                    continue
+                if lid is not None:
+                    seen_ids.add(lid)
                 all_links.append(self._parse_link(item))
+                new_count += 1
 
-            if len(items) < 200:
+            # If the server repeats the same page, stop
+            if new_count == 0:
+                logger.debug("Deprecated /links paging produced no new IDs; stopping.")
+                break
+
+            # Usual early-exit when short page
+            if len(items) < per_page:
                 break
 
             page += 1
 
         return all_links
+
 
     def _parse_link(self, link_data: Dict[str, Any]) -> LWLink:
         """Parse link data from API response."""
@@ -268,144 +312,121 @@ class LinkwardenClient:
             description=link_data.get("description"),
             collection_id=link_data.get("collectionId"),
             tags=[
-                tag.get("name") if isinstance(tag, dict) else tag
+                (tag.get("name") if isinstance(tag, dict) else tag)
                 for tag in (link_data.get("tags") or [])
             ]
         )
 
     def update_link(self, link_id: int, *, title: Optional[str] = None,
-                   collection_id: Optional[int] = None) -> None:
+                    collection_id: Optional[int] = None) -> None:
         """Update a single link."""
         payload: Dict[str, Any] = {}
-
         if title is not None:
-            # Field commonly called 'name' in Linkwarden UI; API accepts both
+            # API field is 'name'
             payload["name"] = title
-            payload["title"] = title
-
         if collection_id is not None:
             payload["collectionId"] = collection_id
 
         response = self.session.put(
             f"{self.config.linkwarden_url}/api/v1/links/{link_id}",
-            data=json.dumps(payload)
+            json=payload
         )
-
         if response.status_code not in (200, 204):
             response.raise_for_status()
 
     def bulk_update_links(self, updates: List[Dict[str, Any]]) -> None:
-        """Bulk update multiple links."""
-        # According to Linkwarden API docs: PUT /api/v1/links
-        # The API expects this specific format:
-        # {
-        #   "links": [{"id": 123, ...}],
-        #   "removePreviousTags": true,
-        #   "newData": {"collectionId": 456, ...}
-        # }
+        """Bulk update multiple links (move to a collection)."""
+        if not updates:
+            logger.warning("No updates provided to bulk_update_links")
+            return
 
         try:
-            # Extract the common update data from the first update
-            if not updates:
-                return
-
             first_update = updates[0]
             collection_id = first_update.get("collectionId")
+            if collection_id is None:
+                logger.error("No collectionId found in updates - cannot proceed with bulk update")
+                raise ValueError("Missing collectionId in updates")
 
-            # Build the correct payload format
+            # Only move collection in bulk (no mass rename!)
             payload = {
-                "links": [{"id": update["id"]} for update in updates],  # Only need IDs for the links array
-                "removePreviousTags": True,  # Remove existing tags when updating
+                "links": [{"id": update["id"]} for update in updates],
+                "removePreviousTags": True,
                 "newData": {
                     "collectionId": collection_id
                 }
             }
 
-            # Add other fields if they exist in the updates
-            if any("name" in update for update in updates):
-                payload["newData"]["name"] = first_update.get("name") or first_update.get("title")
-
             logger.debug(f"Bulk update payload: {payload}")
+            logger.info(f"Attempting bulk update of {len(updates)} links to collection {collection_id}")
 
             response = self.session.put(
                 f"{self.config.linkwarden_url}/api/v1/links",
                 json=payload
             )
-
             if response.status_code in (200, 204):
-                logger.info(f"Successfully bulk updated {len(updates)} links")
-                return  # Success!
+                logger.info(f"Successfully bulk updated {len(updates)} links to collection {collection_id}")
+                return
             else:
                 logger.warning(f"Bulk update returned status {response.status_code}: {response.text}")
+                response.raise_for_status()
 
         except Exception as e:
-            logger.warning(f"Bulk update failed: {e}")
+            logger.error(f"Bulk update failed: {e}")
+            logger.warning("Falling back to individual updates")
 
-        # If bulk update fails, fall back to individual updates
-        logger.warning("Bulk update failed, falling back to individual updates")
+        # Fallback to individual updates (preserves per-link titles safely)
         logger.info(f"Updating {len(updates)} links individually")
         success_count = 0
-
+        failed_updates = []
         for update in updates:
             try:
                 link_id = update.get("id")
                 if not link_id:
+                    logger.warning(f"Skipping update with no ID: {update}")
                     continue
 
-                # Extract update fields
                 title = update.get("name") or update.get("title")
                 collection_id = update.get("collectionId")
+                if collection_id is None:
+                    logger.warning(f"Skipping update for link {link_id} - no collectionId")
+                    failed_updates.append(update)
+                    continue
 
-                # Update individual link
                 self.update_link(
                     link_id=link_id,
                     title=title,
                     collection_id=collection_id
                 )
-
                 success_count += 1
-
-                # Small delay to avoid overwhelming the API
+                logger.debug(f"Successfully updated link {link_id} to collection {collection_id}")
                 time.sleep(0.1)
 
             except Exception as e:
-                logger.warning(f"Failed to update link {update.get('id')}: {e}")
-                continue
+                logger.error(f"Failed to update link {update.get('id')}: {e}")
+                failed_updates.append(update)
 
         logger.info(f"Individual updates completed: {success_count}/{len(updates)} successful")
+        if failed_updates:
+            logger.warning(f"Failed updates: {len(failed_updates)} links could not be updated")
+            for failed in failed_updates[:5]:
+                logger.warning(f"Failed update: {failed}")
+            if len(failed_updates) > 5:
+                logger.warning(f"... and {len(failed_updates) - 5} more failures")
 
     def get_collection_links_count(self, collection_id: int) -> int:
-        """Get the number of links in a collection."""
-        try:
-            # Try search API first
-            response = self.session.get(
-                f"{self.config.linkwarden_url}/api/v1/search",
-                params={"collectionId": collection_id, "perPage": 1, "page": 1}
-            )
-
-            if response.status_code == 200:
-                payload = response.json() or {}
-                return int(payload.get("total") or payload.get("totalCount") or 0)
-        except Exception:
-            pass
-
-        # Fallback to deprecated API
-        try:
-            response = self.session.get(
-                f"{self.config.linkwarden_url}/api/v1/links",
-                params={"collectionId": collection_id, "perPage": 1, "page": 1}
-            )
-
-            if response.status_code != 200:
-                return 0
-
-            data = response.json()
-
-            if isinstance(data, dict) and "total" in data:
-                return int(data["total"])
-
-            return len(data) if isinstance(data, list) else 0
-
-        except Exception:
-            return 0
-
+        """Return total links in a collection using the search endpoint."""
+        r = self.session.get(
+            f"{self.config.linkwarden_url}/api/v1/search",
+            params={"q": f"collection:{collection_id}", "perPage": 1, "page": 1}
+        )
+        r.raise_for_status()
+        payload = r.json() or {}
+        data = payload.get("data") or {}
+        for key in ("total", "totalCount", "count", "linksCount"):
+            if key in data:
+                return int(data[key])
+            if key in payload:
+                return int(payload[key])
+        # last resort: count page items (page-limited)
+        items = data.get("links") or []
+        return len(items)
