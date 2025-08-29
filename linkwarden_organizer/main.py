@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from linkwarden_organizer.config import Config
 from linkwarden_organizer.organizer import LinkwardenOrganizer
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     """Main entry point for the organizer."""
     parser = argparse.ArgumentParser(description="Organize Linkwarden links using OpenAI")
     parser.add_argument("--verbose", "-v", action="store_true", help="Enable verbose logging")
@@ -25,7 +25,7 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, help="Number of links to process per batch")
     parser.add_argument("--force", action="store_true", help="Force execution without additional safety prompts")
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv or [])
 
     # Set logging level based on verbose flag
     if args.verbose:
@@ -77,4 +77,4 @@ def main() -> None:
         sys.exit(1)
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

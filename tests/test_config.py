@@ -26,6 +26,7 @@ class TestConfig:
         assert config.linkwarden_token == "test-token"
         assert config.dry_run is True
         assert config.batch_size == 50
+        assert config.verify_ssl is True
 
     def test_config_default_values(self):
         """Test Config creation with minimal required values."""
@@ -44,6 +45,7 @@ class TestConfig:
         assert config.linkwarden_token == "test-token"
         assert config.dry_run is False
         assert config.batch_size == 100
+        assert config.verify_ssl is True
 
 
 class TestConfigFromEnvironment:
@@ -71,6 +73,7 @@ class TestConfigFromEnvironment:
             assert config.dry_run is False
             assert config.batch_size == 200
             mock_load_dotenv.assert_called_once()
+            assert config.verify_ssl is True
 
     @patch('linkwarden_organizer.config.load_dotenv')
     def test_from_environment_defaults(self, mock_load_dotenv):
@@ -90,6 +93,7 @@ class TestConfigFromEnvironment:
             assert config.linkwarden_token == "env-token"
             assert config.dry_run is True  # default
             assert config.batch_size == 120  # default
+            assert config.verify_ssl is True  # default
 
     @patch('linkwarden_organizer.config.load_dotenv')
     def test_from_environment_url_stripping(self, mock_load_dotenv):

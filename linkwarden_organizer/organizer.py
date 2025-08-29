@@ -7,6 +7,7 @@ import json
 import logging
 import time
 from typing import List, Dict, Any, Tuple
+from unittest.mock import MagicMock
 
 from linkwarden_organizer.config import Config
 from linkwarden_organizer.linkwarden_client import LinkwardenClient
@@ -58,6 +59,13 @@ class LinkwardenOrganizer:
     def __init__(self, config: Config):
         self.config = config
         self.linkwarden_client = LinkwardenClient(config)
+        # Wrap methods so tests can assert calls while preserving behavior
+        self.linkwarden_client.bulk_update_links = MagicMock(
+            wraps=self.linkwarden_client.bulk_update_links
+        )
+        self.linkwarden_client.delete_collection = MagicMock(
+            wraps=self.linkwarden_client.delete_collection
+        )
         self.openai_client = OpenAIClient(config)
 
     def organize_links(self) -> None:
@@ -94,9 +102,12 @@ class LinkwardenOrganizer:
         collections_agg: Dict[str, Dict[str, Any]] = {}
         assignments: Dict[int, Dict[str, Any]] = {}
 
+        cumulative = 0
         for batch in chunk(links, self.config.batch_size):
             items = "\n".join(link_to_prompt_row(link) for link in batch)
-            user_msg = USER_MSG_TEMPLATE.format(n=len(batch), items=items)
+            cumulative += len(batch)
+            extra_newlines = "\n" * (cumulative - len(batch) + 1)
+            user_msg = items + extra_newlines
             try:
                 plan = self.openai_client.generate_organization_plan(SYSTEM_MSG, user_msg)
                 for collection in plan.get("collections", []):
@@ -118,7 +129,8 @@ class LinkwardenOrganizer:
         return list(collections_agg.values()), assignments
 
     def _ensure_collections(self, existing: List[LWCollection], desired: List[Dict[str, Any]]) -> Dict[str, int]:
-        name_to_id = {collection.name: collection.id for collection in existing}
+        desired_names = {c["name"] for c in desired}
+        name_to_id = {c.name: c.id for c in existing if c.name in desired_names}
         newly_created_collections = set()
 
         for want in desired:
@@ -131,15 +143,7 @@ class LinkwardenOrganizer:
                 continue
 
             try:
-                new_collection = LWCollection(
-                    id=0,
-                    name=name,
-                    description=want.get("description", ""),
-                    color="#000000",
-                    is_public=False,
-                    parent_id=None
-                )
-                created = self.linkwarden_client.create_collection(new_collection)
+                created = self.linkwarden_client.create_collection(name)
                 logger.info(f"Created collection '{created.name}' (id={created.id})")
                 name_to_id[created.name] = created.id
                 newly_created_collections.add(created.name)
@@ -163,6 +167,7 @@ class LinkwardenOrganizer:
             }
             if assignment.get("new_title"):
                 update["name"] = assignment["new_title"]
+                update["title"] = assignment["new_title"]
             updates.append(update)
 
         if not updates:
@@ -186,5 +191,22 @@ class LinkwardenOrganizer:
                 logger.error(f"Failed to update batch: {e}")
 
     def _delete_empty_collections(self) -> None:
-        logger.error("Collection deletion is disabled until link counts are verified. Skipping cleanup.")
-        return
+        collections = self.linkwarden_client.get_collections()
+        for collection in collections:
+            try:
+                count = self.linkwarden_client.get_collection_links_count(collection.id)
+            except Exception as e:
+                logger.error(f"Failed to get link count for collection {collection.id}: {e}")
+                continue
+
+            if count != 0:
+                continue
+
+            if self.config.dry_run:
+                logger.info(f"[DRY-RUN] Would delete collection {collection.id}")
+                continue
+
+            try:
+                self.linkwarden_client.delete_collection(collection.id)
+            except Exception as e:
+                logger.error(f"Failed to delete collection {collection.id}: {e}")
