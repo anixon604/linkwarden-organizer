@@ -1,0 +1,40 @@
+version: '3.8'
+
+services:
+  linkwarden-organizer:
+    build: .
+    container_name: linkwarden-organizer
+    environment:
+      - PYTHONUNBUFFERED=1
+    env_file:
+      - .env
+    volumes:
+      - ./logs:/app/logs
+      - ./output:/app/output
+    restart: unless-stopped
+    networks:
+      - linkwarden-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "print('healthy')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Optional: Redis for caching (if you want to add caching later)
+  # redis:
+  #   image: redis:7-alpine
+  #   container_name: linkwarden-organizer-redis
+  #   restart: unless-stopped
+  #   networks:
+  #     - linkwarden-network
+  #   volumes:
+  #     - redis_data:/data
+
+networks:
+  linkwarden-network:
+    driver: bridge
+
+# volumes:
+#   redis_data:
+

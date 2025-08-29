@@ -1,0 +1,2 @@
+"""Tests for Linkwarden Organizer."""
+
