@@ -68,35 +68,29 @@ class LinkwardenClient:
 
         return collections
 
-    def create_collection(self, collection: LWCollection) -> LWCollection:
+    def create_collection(self, name: str, parent_id: Optional[int] = None) -> LWCollection:
         """Create a new collection in Linkwarden."""
-        payload = {
-            "name": collection.name,
-            "description": collection.description or "",
-            "color": collection.color or "#000000",
-            "isPublic": collection.is_public
-        }
-        if collection.parent_id is not None:
-            payload["parentId"] = collection.parent_id
+        payload: Dict[str, Any] = {"name": name}
+        if parent_id is not None:
+            payload["parentId"] = parent_id
 
         response = self.session.post(
             f"{self.config.linkwarden_url}/api/v1/collections",
-            json=payload
+            data=json.dumps(payload)
         )
         response.raise_for_status()
 
-        created_data = response.json()
+        created_data = response.json() or {}
         if isinstance(created_data, dict) and "response" in created_data:
-            created_data = created_data["response"]
-
-        collection.id = created_data.get("id", collection.id)
-        collection.name = created_data.get("name", collection.name)
-        collection.description = created_data.get("description", collection.description)
-        collection.color = created_data.get("color", collection.color)
-        collection.is_public = created_data.get("isPublic", collection.is_public)
-        collection.parent_id = created_data.get("parentId", collection.parent_id)
-
-        return collection
+            created_data = created_data["response"] or {}
+        return LWCollection(
+            id=created_data.get("id"),
+            name=created_data.get("name", name),
+            description=created_data.get("description"),
+            color=created_data.get("color"),
+            is_public=created_data.get("isPublic", False),
+            parent_id=created_data.get("parentId")
+        )
 
     def update_collection(self, collection: LWCollection) -> LWCollection:
         """Update an existing collection in Linkwarden."""
@@ -138,9 +132,14 @@ class LinkwardenClient:
             logger.warning(f"Collection {collection_id} has {count} links - will not delete")
             return False
 
-    def delete_collection(self, collection_id: int) -> bool:
-        logger.error("Collection deletion disabled until counts are verified. Skipping.")
-        return False
+    def delete_collection(self, collection_id: int) -> None:
+        """Delete a collection from Linkwarden."""
+        response = self.session.delete(
+            f"{self.config.linkwarden_url}/api/v1/collections/{collection_id}"
+        )
+        if response.status_code == 403:
+            return
+        response.raise_for_status()
 
     def list_links(self) -> List[LWLink]:
         """Fetch all links from Linkwarden with pagination support."""
@@ -322,111 +321,57 @@ class LinkwardenClient:
         """Update a single link."""
         payload: Dict[str, Any] = {}
         if title is not None:
-            # API field is 'name'
             payload["name"] = title
+            payload["title"] = title
         if collection_id is not None:
             payload["collectionId"] = collection_id
 
         response = self.session.put(
             f"{self.config.linkwarden_url}/api/v1/links/{link_id}",
+            data=json.dumps(payload)
+        )
+        if response.status_code not in (200, 204):
+            response.raise_for_status()
+
+    def bulk_update_links(self, link_ids: List[int], *, collection_id: Optional[int] = None,
+                          tags: Optional[List[Dict[str, Any]]] = None,
+                          remove_previous_tags: bool = False) -> None:
+        """Bulk update links with shared data (collection/tags)."""
+        if not link_ids:
+            return
+
+        payload: Dict[str, Any] = {"links": [{"id": lid} for lid in link_ids]}
+        new_data: Dict[str, Any] = {}
+        if collection_id is not None:
+            new_data["collectionId"] = collection_id
+        if tags:
+            new_data["tags"] = tags
+        if new_data:
+            payload["newData"] = new_data
+        if remove_previous_tags:
+            payload["removePreviousTags"] = True
+
+        response = self.session.put(
+            f"{self.config.linkwarden_url}/api/v1/links",
             json=payload
         )
         if response.status_code not in (200, 204):
             response.raise_for_status()
 
-    def bulk_update_links(self, updates: List[Dict[str, Any]]) -> None:
-        """Bulk update multiple links (move to a collection)."""
-        if not updates:
-            logger.warning("No updates provided to bulk_update_links")
-            return
-
-        try:
-            first_update = updates[0]
-            collection_id = first_update.get("collectionId")
-            if collection_id is None:
-                logger.error("No collectionId found in updates - cannot proceed with bulk update")
-                raise ValueError("Missing collectionId in updates")
-
-            # Only move collection in bulk (no mass rename!)
-            payload = {
-                "links": [{"id": update["id"]} for update in updates],
-                "removePreviousTags": True,
-                "newData": {
-                    "collectionId": collection_id
-                }
-            }
-
-            logger.debug(f"Bulk update payload: {payload}")
-            logger.info(f"Attempting bulk update of {len(updates)} links to collection {collection_id}")
-
-            response = self.session.put(
-                f"{self.config.linkwarden_url}/api/v1/links",
-                json=payload
-            )
-            if response.status_code in (200, 204):
-                logger.info(f"Successfully bulk updated {len(updates)} links to collection {collection_id}")
-                return
-            else:
-                logger.warning(f"Bulk update returned status {response.status_code}: {response.text}")
-                response.raise_for_status()
-
-        except Exception as e:
-            logger.error(f"Bulk update failed: {e}")
-            logger.warning("Falling back to individual updates")
-
-        # Fallback to individual updates (preserves per-link titles safely)
-        logger.info(f"Updating {len(updates)} links individually")
-        success_count = 0
-        failed_updates = []
-        for update in updates:
-            try:
-                link_id = update.get("id")
-                if not link_id:
-                    logger.warning(f"Skipping update with no ID: {update}")
-                    continue
-
-                title = update.get("name") or update.get("title")
-                collection_id = update.get("collectionId")
-                if collection_id is None:
-                    logger.warning(f"Skipping update for link {link_id} - no collectionId")
-                    failed_updates.append(update)
-                    continue
-
-                self.update_link(
-                    link_id=link_id,
-                    title=title,
-                    collection_id=collection_id
-                )
-                success_count += 1
-                logger.debug(f"Successfully updated link {link_id} to collection {collection_id}")
-                time.sleep(0.1)
-
-            except Exception as e:
-                logger.error(f"Failed to update link {update.get('id')}: {e}")
-                failed_updates.append(update)
-
-        logger.info(f"Individual updates completed: {success_count}/{len(updates)} successful")
-        if failed_updates:
-            logger.warning(f"Failed updates: {len(failed_updates)} links could not be updated")
-            for failed in failed_updates[:5]:
-                logger.warning(f"Failed update: {failed}")
-            if len(failed_updates) > 5:
-                logger.warning(f"... and {len(failed_updates) - 5} more failures")
-
     def get_collection_links_count(self, collection_id: int) -> int:
         """Return total links in a collection using the search endpoint."""
         r = self.session.get(
             f"{self.config.linkwarden_url}/api/v1/search",
-            params={"q": f"collection:{collection_id}", "perPage": 1, "page": 1}
+            params={"collectionId": collection_id, "perPage": 1, "page": 1}
         )
-        r.raise_for_status()
-        payload = r.json() or {}
-        data = payload.get("data") or {}
-        for key in ("total", "totalCount", "count", "linksCount"):
-            if key in data:
-                return int(data[key])
-            if key in payload:
-                return int(payload[key])
-        # last resort: count page items (page-limited)
-        items = data.get("links") or []
-        return len(items)
+        if r.status_code == 200:
+            payload = r.json() or {}
+            return int(payload.get("total", 0))
+
+        r2 = self.session.get(
+            f"{self.config.linkwarden_url}/api/v1/links",
+            params={"collectionId": collection_id}
+        )
+        r2.raise_for_status()
+        payload2 = r2.json() or {}
+        return int(payload2.get("total", 0))

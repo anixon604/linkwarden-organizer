@@ -5,6 +5,7 @@ import json
 import logging
 from typing import Dict, Any
 
+import openai
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
 from linkwarden_organizer.config import Config
@@ -19,15 +20,15 @@ class OpenAIClient:
         self.config = config
 
         try:
-            from openai import OpenAI
-            self.client = OpenAI(api_key=config.openai_api_key)
+            self.client = openai.OpenAI(api_key=config.openai_api_key)
         except ImportError as e:
             raise ImportError("Install openai>=1.0.0: pip install openai") from e
 
     @retry(
         stop=stop_after_attempt(4),
         wait=wait_exponential(multiplier=1.5, min=1, max=12),
-        retry=retry_if_exception_type(Exception)
+        retry=retry_if_exception_type(Exception),
+        reraise=True
     )
     def generate_organization_plan(self, system_message: str, user_message: str) -> Dict[str, Any]:
         """
@@ -62,18 +63,14 @@ class OpenAIClient:
 
     def _extract_response_content(self, output_text: str) -> str:
         """Extract and clean the response content from OpenAI."""
-        # Extract text from response
-        content = ""
-        for line in output_text.split("\n"):
-            content += line + "\n"
-
-        # Trim code fences if present
-        content = content.strip()
-        if content.startswith("```"):
-            content = content.strip("`")
-            # Handle ```json\n...\n``` format
-            if "\n" in content:
-                content = content.split("\n", 1)[1]
-
-        return content
+        text = output_text.strip()
+        if text.startswith("```") and text.endswith("```"):
+            text = text[3:-3]
+            text = text.lstrip()
+            if text.lower().startswith("json"):
+                text = text[4:]
+            text = text.lstrip("\n")
+            text = text.rstrip()
+            return text
+        return text
 

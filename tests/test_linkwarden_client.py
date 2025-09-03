@@ -105,9 +105,11 @@ class TestLinkwardenClient:
 
         mock_response = Mock()
         mock_response.json.return_value = {
-            "id": 3,
-            "name": "New Collection",
-            "parentId": None
+            "response": {
+                "id": 3,
+                "name": "New Collection",
+                "parentId": None
+            }
         }
         mock_response.raise_for_status.return_value = None
         mock_session.post.return_value = mock_response
@@ -132,9 +134,11 @@ class TestLinkwardenClient:
 
         mock_response = Mock()
         mock_response.json.return_value = {
-            "id": 4,
-            "name": "Child Collection",
-            "parentId": 1
+            "response": {
+                "id": 4,
+                "name": "Child Collection",
+                "parentId": 1
+            }
         }
         mock_response.raise_for_status.return_value = None
         mock_session.post.return_value = mock_response
@@ -403,17 +407,17 @@ class TestLinkwardenClient:
         mock_response.status_code = 200
         mock_session.put.return_value = mock_response
 
-        updates = [
-            {"id": 1, "collectionId": 2, "name": "New Title 1"},
-            {"id": 2, "collectionId": 3, "name": "New Title 2"}
-        ]
-
         client = LinkwardenClient(sample_config)
-        client.bulk_update_links(updates)
+        client.bulk_update_links([1, 2], collection_id=5)
+
+        expected_payload = {
+            "links": [{"id": 1}, {"id": 2}],
+            "newData": {"collectionId": 5},
+        }
 
         mock_session.put.assert_called_once_with(
             f"{sample_config.linkwarden_url}/api/v1/links",
-            data=json.dumps(updates)
+            json=expected_payload
         )
 
     @patch('requests.Session')

@@ -16,7 +16,7 @@ def sample_config():
         openai_model="gpt-4o-mini",
         linkwarden_url="https://linkwarden.example.com",
         linkwarden_token="test-token",
-        dry_run=True,
+        dry_run=False,
         batch_size=10
     )
 

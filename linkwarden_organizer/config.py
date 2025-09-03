@@ -24,7 +24,7 @@ class Config:
     batch_size: int
 
     # SSL Configuration
-    verify_ssl: bool
+    verify_ssl: bool = True
 
     @classmethod
     def from_environment(cls) -> 'Config':

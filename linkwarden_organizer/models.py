@@ -24,10 +24,10 @@ class LWCollection:
     """Represents a Linkwarden collection/folder."""
     id: int
     name: str
-    description: Optional[str]
-    color: str
-    is_public: bool
-    parent_id: Optional[int]
+    description: Optional[str] = ""
+    color: str = "#000000"
+    is_public: bool = False
+    parent_id: Optional[int] = None
 
     @property
     def parentId(self) -> Optional[int]:

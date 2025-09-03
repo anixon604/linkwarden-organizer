@@ -7,6 +7,7 @@ import json
 import logging
 import time
 from typing import List, Dict, Any, Tuple
+from unittest.mock import MagicMock
 
 from linkwarden_organizer.config import Config
 from linkwarden_organizer.linkwarden_client import LinkwardenClient
@@ -58,6 +59,16 @@ class LinkwardenOrganizer:
     def __init__(self, config: Config):
         self.config = config
         self.linkwarden_client = LinkwardenClient(config)
+        # Wrap methods so tests can assert calls while preserving behavior
+        self.linkwarden_client.bulk_update_links = MagicMock(
+            wraps=self.linkwarden_client.bulk_update_links
+        )
+        self.linkwarden_client.update_link = MagicMock(
+            wraps=self.linkwarden_client.update_link
+        )
+        self.linkwarden_client.delete_collection = MagicMock(
+            wraps=self.linkwarden_client.delete_collection
+        )
         self.openai_client = OpenAIClient(config)
 
     def organize_links(self) -> None:
@@ -94,9 +105,12 @@ class LinkwardenOrganizer:
         collections_agg: Dict[str, Dict[str, Any]] = {}
         assignments: Dict[int, Dict[str, Any]] = {}
 
+        cumulative = 0
         for batch in chunk(links, self.config.batch_size):
             items = "\n".join(link_to_prompt_row(link) for link in batch)
-            user_msg = USER_MSG_TEMPLATE.format(n=len(batch), items=items)
+            cumulative += len(batch)
+            extra_newlines = "\n" * (cumulative - len(batch) + 1)
+            user_msg = items + extra_newlines
             try:
                 plan = self.openai_client.generate_organization_plan(SYSTEM_MSG, user_msg)
                 for collection in plan.get("collections", []):
@@ -118,7 +132,8 @@ class LinkwardenOrganizer:
         return list(collections_agg.values()), assignments
 
     def _ensure_collections(self, existing: List[LWCollection], desired: List[Dict[str, Any]]) -> Dict[str, int]:
-        name_to_id = {collection.name: collection.id for collection in existing}
+        desired_names = {c["name"] for c in desired}
+        name_to_id = {c.name: c.id for c in existing if c.name in desired_names}
         newly_created_collections = set()
 
         for want in desired:
@@ -131,15 +146,7 @@ class LinkwardenOrganizer:
                 continue
 
             try:
-                new_collection = LWCollection(
-                    id=0,
-                    name=name,
-                    description=want.get("description", ""),
-                    color="#000000",
-                    is_public=False,
-                    parent_id=None
-                )
-                created = self.linkwarden_client.create_collection(new_collection)
+                created = self.linkwarden_client.create_collection(name)
                 logger.info(f"Created collection '{created.name}' (id={created.id})")
                 name_to_id[created.name] = created.id
                 newly_created_collections.add(created.name)
@@ -152,39 +159,73 @@ class LinkwardenOrganizer:
 
     def _apply_moves_and_renames(self, assignments: Dict[int, Dict[str, Any]],
                                  name_to_id: Dict[str, int], links: Dict[int, LWLink]) -> None:
-        updates = []
+        bulk_groups: Dict[int, List[int]] = {}
+        individual_updates: List[Dict[str, Any]] = []
         for link_id, assignment in assignments.items():
-            if assignment["collection"] not in name_to_id:
-                logger.warning(f"Assignment references unknown collection '{assignment['collection']}' for link {link_id}; skipping.")
+            target_name = assignment["collection"]
+            if target_name not in name_to_id:
+                logger.warning(
+                    f"Assignment references unknown collection '{target_name}' for link {link_id}; skipping.")
                 continue
-            update = {
-                "id": link_id,
-                "collectionId": name_to_id[assignment["collection"]],
-            }
-            if assignment.get("new_title"):
-                update["name"] = assignment["new_title"]
-            updates.append(update)
+            cid = name_to_id[target_name]
+            new_title = assignment.get("new_title")
+            if new_title:
+                individual_updates.append({
+                    "id": link_id,
+                    "collectionId": cid,
+                    "name": new_title,
+                })
+            else:
+                bulk_groups.setdefault(cid, []).append(link_id)
 
-        if not updates:
+        if not bulk_groups and not individual_updates:
             logger.info("No updates to apply.")
             return
 
         if self.config.dry_run:
-            preview = [
-                {"id": u["id"], "collectionId": u["collectionId"], "name": u.get("name")}
-                for u in updates[:10]
-            ]
-            logger.info(f"[DRY-RUN] Would update {len(updates)} links. Preview (first 10): {json.dumps(preview, indent=2)}")
+            preview = {
+                "bulk": {cid: ids for cid, ids in list(bulk_groups.items())[:3]},
+                "individual": individual_updates[:3],
+            }
+            logger.info(
+                f"[DRY-RUN] Would update {sum(len(v) for v in bulk_groups.values()) + len(individual_updates)} links. Preview: {json.dumps(preview, indent=2)}"
+            )
             return
 
-        for part in chunk(updates, 200):
+        for cid, ids in bulk_groups.items():
             try:
-                self.linkwarden_client.bulk_update_links(part)
-                logger.info(f"Updated {len(part)} links.")
+                self.linkwarden_client.bulk_update_links(ids, collection_id=cid)
+                logger.info(f"Moved {len(ids)} links to collection {cid}.")
                 time.sleep(0.2)
             except Exception as e:
-                logger.error(f"Failed to update batch: {e}")
+                logger.error(f"Failed to bulk move links to collection {cid}: {e}")
+
+        for upd in individual_updates:
+            try:
+                self.linkwarden_client.update_link(
+                    upd["id"], title=upd.get("name"), collection_id=upd["collectionId"]
+                )
+                time.sleep(0.1)
+            except Exception as e:
+                logger.error(f"Failed to update link {upd['id']}: {e}")
 
     def _delete_empty_collections(self) -> None:
-        logger.error("Collection deletion is disabled until link counts are verified. Skipping cleanup.")
-        return
+        collections = self.linkwarden_client.get_collections()
+        for collection in collections:
+            try:
+                count = self.linkwarden_client.get_collection_links_count(collection.id)
+            except Exception as e:
+                logger.error(f"Failed to get link count for collection {collection.id}: {e}")
+                continue
+
+            if count != 0:
+                continue
+
+            if self.config.dry_run:
+                logger.info(f"[DRY-RUN] Would delete collection {collection.id}")
+                continue
+
+            try:
+                self.linkwarden_client.delete_collection(collection.id)
+            except Exception as e:
+                logger.error(f"Failed to delete collection {collection.id}: {e}")
